@@ -7,13 +7,13 @@ Servidor: Debian 12, usuario `mcp` sin root. Todo se ejecuta como `mcp` salvo lo
 apt install python3 python3-venv python3-pip git sqlite3 caddy   # Debian 12: Python 3.11
 ufw allow 80,443/tcp                                              # o el cortafuegos de OVH
 ```
-DNS: registro A `mcp.tito.es` -> `57.128.236.70`.
+DNS: registro A `mcp.tito.es` -> `<IP-DEL-SERVIDOR>`.
 
 ## 2. Código (como `mcp`)
 ```bash
 # desde el Mac (el proyecto no es un repositorio git):
 #   rsync -av --exclude .venv --exclude sentencias --exclude .perfil-navegador --exclude __pycache__ --exclude 'remoto/datos' \
-#     "<ruta>/jurisprudencia-local/" mcp@57.128.236.70:jurisprudencia-local/
+#     "<ruta>/jurisprudencia-local/" <usuario>@<IP-DEL-SERVIDOR>:jurisprudencia-local/
 cd ~/jurisprudencia-local && python3 -m venv .venv
 .venv/bin/pip install -r remoto/requirements-remoto.txt      # NO ejecutar "playwright install"
 cp remoto/deploy/tito-mcp.env.ejemplo ~/tito-mcp.env && chmod 600 ~/tito-mcp.env && nano ~/tito-mcp.env

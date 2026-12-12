@@ -236,3 +236,6 @@ paquete-local/dist/
 !remoto/deploy/tito-mcp.env.ejemplo
 *.pem
 *.key
+
+# Configuración local del MCP (rutas personales)
+.mcp.json
