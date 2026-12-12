@@ -1,4 +1,4 @@
-# jurisprudencia-local
+# jurisprudencia-local (BEta, versión en pruebas)
 
 Servidor MCP local para buscar y leer resoluciones del CENDOJ, con archivo propio.
 Orden de consulta: **1) archivo local, 2) CENDOJ**. La comprobación de seguridad
