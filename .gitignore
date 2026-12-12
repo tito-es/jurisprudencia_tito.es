@@ -222,7 +222,7 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# --- Jurisprudenciator: datos, copias y entorno local (no subir) ---
+# --- Jurisprudencia española: datos, copias y entorno local (no subir) ---
 .venv/
 .perfil-navegador/
 *.pyc
