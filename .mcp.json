@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "jurisprudencia": {
+      "command": "/Users/tito/Documents/1 Tito/4 Personal/Claude/Jurisprudencitator/jurisprudencia-local/.venv/bin/python",
+      "args": ["/Users/tito/Documents/1 Tito/4 Personal/Claude/Jurisprudencitator/jurisprudencia-local/server.py"]
+    }
+  }
+}

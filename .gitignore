@@ -1,0 +1,15 @@
+.venv/
+.perfil-navegador/
+__pycache__/
+*.pyc
+.copias/
+sentencias/
+paquete-local/dist/
+.DS_Store
+*.bak
+.env
+.env.*
+!.env.example
+!remoto/deploy/tito-mcp.env.ejemplo
+*.pem
+*.key

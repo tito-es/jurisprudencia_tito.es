@@ -1,0 +1,8 @@
+# /etc/caddy/Caddyfile  (Caddy obtiene y renueva el certificado HTTPS solo)
+# No se activa ningún "log": la clave viaja en la URL y no debe quedar en registros.
+mcp.tito.es {
+	encode gzip
+	reverse_proxy 127.0.0.1:8800 {
+		flush_interval -1
+	}
+}

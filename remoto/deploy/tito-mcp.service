@@ -1,0 +1,19 @@
+# /etc/systemd/system/tito-mcp.service   (lo instala quien tenga root; se ejecuta como el usuario 'mcp')
+[Unit]
+Description=Servicio MCP de jurisprudencia (tito.es)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mcp
+WorkingDirectory=/home/mcp/jurisprudencia-local/remoto
+EnvironmentFile=/home/mcp/tito-mcp.env
+ExecStart=/home/mcp/jurisprudencia-local/.venv/bin/uvicorn server_remoto:app --host 127.0.0.1 --port 8800 --no-access-log --log-level warning
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

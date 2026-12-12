@@ -1,0 +1,8 @@
+# Versiones probadas. Instalar con: pip install -r requirements-remoto.txt
+# NO ejecutar "playwright install": el servicio remoto no usa navegador (solo se importa el paquete).
+mcp==1.30.0
+httpx==0.29.0
+starlette==1.10.0
+uvicorn==0.55.0
+pypdf==7.2.0
+playwright==1.65.3
