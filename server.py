@@ -57,10 +57,10 @@ SI PEGAN UN ESCRITO o el caso sin decir qué buscar, NO busques todavía. Respon
 (a quién defiendes, qué se pide o imputa, fase y plazo; si el plazo aprieta, lo primero), como máximo TRES preguntas
 cuya respuesta cambie el resultado (nunca lo que ya consta), qué propones buscar (incluido el riesgo) y «contesta o
 di adelante». Si dice adelante, busca sin repreguntar y declara los supuestos. Si la consulta ya es concreta, busca.
-BUSCAR RÁPIDO: 1) buscar_en_archivo (instantáneo). 2) UNA sola llamada a buscar_varias con 4-8 consultas de 3-5
+BUSCAR RÁPIDO: 1) buscar_en_archivo (instantáneo). 2) UNA sola llamada a buscar_varias con 4-5 consultas de 3-5
 palabras, la mitad lado="favor" y la mitad "contra" (absolución/sobreseimiento/desestimación, cada requisito,
-base="TS" para la doctrina, tipo="auto" para archivos, jurisdiccion). 3) buscar_pasajes con las mejores (hasta 6
-a la vez). No hagas búsquedas de una en una si pueden ir juntas.
+base="TS" para la doctrina, tipo="auto" para archivos, jurisdiccion). 3) buscar_pasajes con las mejores (hasta 5).
+El CENDOJ exige ritmo humano y hay tope diario: nunca repitas ni amplíes búsquedas sin necesidad.
 COMILLAS: la figura jurídica o el delito van SIEMPRE como frase exacta dentro del texto ('"daños informáticos"
 absolución', '"desahucio por precario" hijo'). Sin comillas salen miles de resoluciones ajenas.
 REGLAS FIJAS:
@@ -554,13 +554,34 @@ async def _con_tope(coros, tarde):
 
 
 LENTA = {"estado": "lento", "total": 0, "items": [], "detalle": ""}
-LECTURA_LENTA = ("Todavía descargando (CENDOJ lento o ventana de comprobación abierta en el ordenador). "
-                 "Sigue en marcha: pídela otra vez en un minuto.", None, None)
+LECTURA_LENTA = ("EN COLA: el freno del CENDOJ (ritmo humano) aún no ha llegado a esta, o hay una ventana de comprobación "
+                 "abierta. Sigue en marcha y se archiva sola: pide la MISMA referencia en un minuto; no pidas otras nuevas.", None, None)
+
+
+DESACTIVADO = ("DESACTIVADO: las consultas al CENDOJ están apagadas a propósito, a la espera de su autorización. No es que no haya "
+               "resultados. No lo repitas ni consultes el CENDOJ por otra vía (navegador, scripts): trabaja con el archivo "
+               "local y las demás fuentes, y dilo en la respuesta.")
+
+
+LIMITE = ("TOPE DIARIO: hoy ya se ha llegado al máximo de {} del CENDOJ que admite este conector (condición del CENDOJ: "
+          "ritmo humano y límites de descarga). No es que no haya resultados. No insistas ni uses otra vía: trabaja con el "
+          "archivo local y las demás fuentes, y dilo en la respuesta. Se reinicia mañana.")
+
+
+def _uso_cendoj() -> str:
+    u = cendoj.uso_hoy()
+    return (f"[CENDOJ hoy: quedan {u['busquedas']['quedan']} búsquedas y {u['documentos']['quedan']} lecturas. "
+            "Va a ritmo humano: unos 12 s entre petición y petición.]")
 
 
 def _no_ok(r: dict) -> str:
+    if r["estado"] == "desactivado":
+        return DESACTIVADO
+    if r["estado"] == "limite":
+        return LIMITE.format("búsquedas")
     if r["estado"] == "lento":
-        return "SIN TERMINAR: el CENDOJ va lento. No significa que no haya resultados: repítela en un minuto."
+        return ("EN COLA: el freno del CENDOJ (ritmo humano) aún no ha llegado a esta. No significa que no haya resultados. "
+                "Sigue en marcha: repite la MISMA consulta en un minuto (saldrá de memoria); no añadas búsquedas nuevas.")
     if r["estado"] == "captcha":
         return "El CENDOJ pide comprobación de seguridad al buscar; no se resuelve automáticamente."
     if r["estado"] == "bloqueado":
@@ -574,12 +595,13 @@ def _no_ok(r: dict) -> str:
 
 @mcp.tool()
 async def buscar_varias(consultas: list[dict], max_por_consulta: int = 4) -> str:
-    """LA FORMA RÁPIDA DE INVESTIGAR: hasta 8 búsquedas del CENDOJ a la vez (unos segundos en total).
+    """LA FORMA DE INVESTIGAR: hasta 5 búsquedas del CENDOJ en una llamada. Van una tras otra a ritmo humano
+    (unos 12 s cada una), así que pide solo las necesarias.
     Cada consulta: {"texto": "3-5 palabras", "lado": "favor"|"contra"|"otra", y opcionales "jurisdiccion"
     (penal|civil|social|contencioso), "base": "TS", "tipo": "auto"|"sentencia", "anyo": "2024", "orden": "fecha"}.
     Ordena por relevancia. Pon tantas a favor del cliente como en contra.
     Pon la figura jurídica entre comillas dentro de 'texto' (ej.: '"apropiación indebida" administrador')."""
-    consultas = [c for c in consultas[:8] if str(c.get("texto", "")).strip()]
+    consultas = [c for c in consultas if str(c.get("texto", "")).strip()][:5]
     if not consultas:
         return "Indica al menos una consulta con 'texto'."
     n = max(1, min(max_por_consulta, 10))
@@ -600,10 +622,13 @@ async def buscar_varias(consultas: list[dict], max_por_consulta: int = 4) -> str
                 out += _formato_items(r["items"][:n], ind, 1, vistos)
                 out.append(_aviso_orden(r["originales"], r["items"], n))
     faltan = [x for x in ("favor", "contra") if not hecho.get(x)]
-    if faltan:
+    if faltan and any(r["estado"] == "lento" for r in res):
+        out.append(f"\nAVISO: falta la cara {', '.join(faltan)} porque sus búsquedas siguen EN COLA: repite esta misma llamada en un minuto.")
+    elif faltan:
         out.append(f"\nAVISO: CARA INCOMPLETA, sin ninguna búsqueda completada de: {', '.join(faltan)}. Hazla antes de concluir.")
     out.append("\nOJO: un fragmento NO dice quién habla (puede ser el recurrente) ni qué se resolvió. No atribuyas "
                "doctrina ni fallo a ninguna de estas sin leerla con buscar_pasajes.")
+    out.append(_uso_cendoj())
     return "\n".join(out)
 
 
@@ -639,7 +664,7 @@ async def buscar_por_anios(texto: str, desde: int = 0, hasta: int = 0, max_por_a
     hasta = hasta or max(1979, desde - 14)
     n = max(1, min(max_por_anyo, 10))
     ind, out, total, y = _cargar(), [], 0, desde
-    fin = asyncio.get_running_loop().time() + 50   # no empezar otra tanda pasado este punto
+    fin = asyncio.get_running_loop().time() + 30   # no empezar otra tanda pasado este punto (freno: ~14 s por año)
     while y >= hasta and total < minimo and asyncio.get_running_loop().time() < fin:
         tanda = list(range(y, max(hasta, y - 2) - 1, -1))
         res = await _con_tope([cendoj.buscar(_datos(texto, base, jurisdiccion, anyo=a, n=n)) for a in tanda], LENTA)
@@ -669,8 +694,16 @@ async def _obtener(referencia: str, hilo: str):
     url = referencia
     if not url.startswith(f"{BASE}/search/"):
         return "No está en el archivo local y no es una URL del CENDOJ. Búscala antes con buscar_sentencias.", None, None
+    if cendoj.desactivado():
+        return DESACTIVADO, None, None
     try:
         texto = await cendoj.documento(url)
+    except cendoj.Limite:
+        return LIMITE.format("lecturas"), None, None
+    except cendoj.Bloqueado:
+        return _no_ok({"estado": "bloqueado"}), None, None
+    except cendoj.Desactivado:
+        return DESACTIVADO, None, None
     except ConnectionError as e:
         return f"El CENDOJ no respondió ({e}). No es una comprobación de seguridad: repite en un momento.", None, None
     if texto is not None:
@@ -718,10 +751,12 @@ async def leer_sentencia(referencia: str, hilo: str = "general", inicio: int = 0
 
 @mcp.tool()
 async def buscar_pasajes(referencias: list[str], terminos: str, hilo: str = "general", max_por_sentencia: int = 3) -> str:
-    """Devuelve los mejores pasajes de VARIAS sentencias (URL, ROJ o ECLI; máx. 6) para que se
-    comparen entre sí. Descarga y archiva las que falten. Cada pasaje lleva su número §."""
+    """Devuelve los mejores pasajes de VARIAS sentencias (URL, ROJ o ECLI; máx. 5) para que se
+    comparen entre sí. Descarga y archiva las que falten, una tras otra a ritmo humano (unos 12 s cada una).
+    Cada pasaje lleva su número §."""
     out = []
-    leidas = await _con_tope([_obtener(ref, hilo) for ref in referencias[:6]], LECTURA_LENTA)
+    referencias = referencias[:5]
+    leidas = await _con_tope([_obtener(ref, hilo) for ref in referencias], LECTURA_LENTA)
     for ref, (err, k, reg) in zip(referencias, leidas):
         if err:
             out.append(f"## {ref}\n{err}")
@@ -733,6 +768,7 @@ async def buscar_pasajes(referencias: list[str], terminos: str, hilo: str = "gen
         ap = _apartados(ps, voto)
         out.append(f"## {_et(reg)} | {k} | {reg['organo']} | {reg['fecha']} | ponente {reg['ponente']}\n" + _ficha(texto, reg.get("tipo", "")) +
                    _aviso_voto(voto) + ("\n\n".join(_numerado(n, _recorte(p_, terminos), ap) for n, p_ in ms) if ms else "Sin pasajes con esos términos."))
+    out.append(_uso_cendoj())
     return "\n\n".join(out)
 
 

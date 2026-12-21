@@ -1,13 +1,18 @@
 """Acceso rápido al CENDOJ: un único navegador que se queda abierto y las mismas peticiones que hace su propia web.
 
 - Las búsquedas son el POST a search.action que lanza la página, hecho DESDE la página ya cargada (no se recarga nada).
-- Máximo 3 peticiones a la vez. Nada de rastreos: solo lo que se pide.
+- FRENO (condición del CENDOJ al desbloquear la IP, 21/12/2026: ritmo humano y máximos de descarga):
+  una sola acción a la vez, pausa de PAUSA_S entre una y otra y tope diario de búsquedas y lecturas.
+  El estado se guarda en ESTADO_FRENO y se comparte entre todos los procesos (Desktop, Claude Code...).
+  Nada de rastreos: solo lo que se pide.
 - La comprobación de seguridad nunca se resuelve sola: se avisa y la completa la persona (ver server._obtener).
 """
 import asyncio
+import fcntl
 import io
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -29,7 +34,10 @@ REPOSO_S = 600                                       # el navegador se cierra tr
 
 _pw = _browser = _context = _page = None
 _abriendo = asyncio.Lock()
-_turnos = asyncio.Semaphore(3)
+_turnos = asyncio.Semaphore(1)                       # una sola acción a la vez en este proceso
+PAUSA_S = (10.0, 14.0)                               # segundos entre el fin de una acción y el inicio de la siguiente
+TOPE_DIA = {"busquedas": 150, "documentos": 100}     # por día natural, contando todos los procesos
+ESTADO_FRENO = os.path.join(os.path.expanduser("~"), ".jurisprudencia_cendoj_freno.json")
 _cache: dict[str, tuple[float, dict]] = {}
 _ultimo_uso = 0.0
 _en_curso = 0
@@ -84,6 +92,18 @@ async def _vigilar() -> None:
                 await cerrar()
 
 
+# Interruptor: mientras exista este fichero no se hace NINGUNA petición al CENDOJ. Se mira en cada llamada.
+INTERRUPTOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "CENDOJ_DESACTIVADO")
+
+
+class Desactivado(Exception):
+    """Las consultas al CENDOJ están apagadas por decisión del usuario."""
+
+
+def desactivado() -> bool:
+    return os.path.exists(INTERRUPTOR)
+
+
 class Bloqueado(Exception):
     """El CENDOJ contesta 403: rechaza esta conexión (suele ser temporal)."""
 
@@ -99,6 +119,8 @@ def _bloqueo() -> dict:
 async def _pagina():
     """La página del buscador, ya cargada. Se abre la primera vez (≈2 s) y se reutiliza."""
     global _pw, _browser, _context, _page, _vigia, _ultimo_uso
+    if desactivado():
+        raise Desactivado()
     async with _abriendo:
         _ultimo_uso = time.monotonic()
         if _page and not _page.is_closed() and _browser and _browser.is_connected():
@@ -118,32 +140,121 @@ async def _pagina():
         return page
 
 
+class Limite(Exception):
+    """Se ha llegado al tope diario de búsquedas o de lecturas del CENDOJ."""
+
+
+def _leer_estado(f) -> dict:
+    f.seek(0)
+    try:
+        e = json.loads(f.read() or "{}")
+    except ValueError:
+        e = {}
+    hoy = time.strftime("%Y-%m-%d")
+    if e.get("fecha") != hoy:
+        e = {"fecha": hoy, "busquedas": 0, "documentos": 0, "ultimo_fin": e.get("ultimo_fin", 0.0)}
+    return e
+
+
+def _escribir_estado(f, e: dict) -> None:
+    f.seek(0)
+    f.truncate()
+    f.write(json.dumps(e))
+    f.flush()
+
+
+def uso_hoy() -> dict:
+    """Cuántas búsquedas y lecturas van hoy y cuántas quedan (sin bloquear ni contar nada)."""
+    try:
+        with open(ESTADO_FRENO) as f:
+            e = _leer_estado(f)
+    except FileNotFoundError:
+        e = {"busquedas": 0, "documentos": 0}
+    return {k: {"usadas": e.get(k, 0), "quedan": max(0, TOPE_DIA[k] - e.get(k, 0))} for k in TOPE_DIA}
+
+
 class _EnUso:
+    """Una acción contra el CENDOJ. Espera su turno (también frente a otros procesos), respeta la pausa
+    desde la acción anterior y cuenta en el tope diario. Los reintentos son acciones nuevas: también esperan."""
+
+    def __init__(self, tipo: str):
+        self.tipo = tipo        # "busquedas" o "documentos"
+        self.f = None
+
     async def __aenter__(self):
         global _en_curso
         await _turnos.acquire()
+        try:
+            self.f = open(ESTADO_FRENO, "a+")
+            await asyncio.to_thread(fcntl.flock, self.f, fcntl.LOCK_EX)   # turno entre procesos
+            e = _leer_estado(self.f)
+            if e[self.tipo] >= TOPE_DIA[self.tipo]:
+                raise Limite(self.tipo)
+            espera = e["ultimo_fin"] + random.uniform(*PAUSA_S) - time.time()
+            if espera > 0:
+                await asyncio.sleep(espera)
+            e = _leer_estado(self.f)
+            e[self.tipo] += 1
+            _escribir_estado(self.f, e)
+        except BaseException:
+            self._soltar()
+            _turnos.release()
+            raise
         _en_curso += 1
+
+    def _soltar(self):
+        if self.f:
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_UN)
+            finally:
+                self.f.close()
+                self.f = None
 
     async def __aexit__(self, *_):
         global _en_curso, _ultimo_uso
-        _en_curso -= 1
-        _ultimo_uso = time.monotonic()
-        _turnos.release()
+        try:
+            e = _leer_estado(self.f)
+            e["ultimo_fin"] = time.time()
+            _escribir_estado(self.f, e)
+        finally:
+            self._soltar()
+            _en_curso -= 1
+            _ultimo_uso = time.monotonic()
+            _turnos.release()
+
+
+_en_vuelo: dict[str, asyncio.Task] = {}   # la misma petición pedida otra vez mientras sigue en cola: no se duplica
+
+
+async def _una_vez(clave: str, coro):
+    t = _en_vuelo.get(clave)
+    if t is None:
+        t = _en_vuelo[clave] = asyncio.ensure_future(coro)
+        t.add_done_callback(lambda _: _en_vuelo.pop(clave, None))
+    else:
+        coro.close()
+    return await asyncio.shield(t)
 
 
 async def buscar(datos: dict) -> dict:
-    """{'estado': 'ok'|'vacio'|'captcha'|'fallo', 'total': str, 'items': [...], 'detalle': str}"""
+    """{'estado': 'ok'|'vacio'|'captcha'|'fallo'|'bloqueado'|'limite'|'desactivado', 'total': str, 'items': [...], 'detalle': str}"""
     clave = json.dumps(datos, sort_keys=True, ensure_ascii=False)
     hit = _cache.get(clave)
     if hit and time.time() - hit[0] < CADUCA_S:
         return hit[1]
+    return await _una_vez("b:" + clave, _buscar_red(datos, clave))
+
+
+async def _buscar_red(datos: dict, clave: str) -> dict:
+    if desactivado():
+        return {"estado": "desactivado", "total": "", "items": [], "detalle": ""}
     global _bloqueado_hasta
     if time.time() < _bloqueado_hasta:
         return _bloqueo()
     detalle = ""
     for ms in ESPERAS_MS:
         try:
-            async with _EnUso():
+            async with _EnUso("busquedas"):
                 if time.time() < _bloqueado_hasta:
                     return _bloqueo()
                 page = await _pagina()
@@ -151,6 +262,8 @@ async def buscar(datos: dict) -> dict:
         except Bloqueado:
             _bloqueado_hasta = time.time() + PAUSA_BLOQUEO_S
             return _bloqueo()
+        except Limite:
+            return {"estado": "limite", "total": "", "items": [], "detalle": "búsquedas"}
         except Exception as e:
             detalle = f"{type(e).__name__}: {str(e)[:120]}"
             await _renovar()
@@ -193,18 +306,31 @@ def _texto_pdf(body: bytes) -> str:
 
 
 async def documento(url: str) -> str | None:
+    return await _una_vez("d:" + url, _documento_red(url))
+
+
+async def _documento_red(url: str) -> str | None:
     """Texto del PDF de una resolución pedido directamente (≈1 s).
     None = el CENDOJ contesta una página en lugar del PDF (posible comprobación: la ve la persona).
-    ConnectionError = no contestó; no se abre ninguna ventana."""
+    ConnectionError = no contestó; no se abre ninguna ventana. Bloqueado = 403 sin comprobación: no se insiste."""
+    global _bloqueado_hasta
+    if time.time() < _bloqueado_hasta:
+        raise Bloqueado()
     detalle = ""
     for _ in range(2):
         try:
-            async with _EnUso():
+            async with _EnUso("documentos"):
+                if time.time() < _bloqueado_hasta:   # otra lectura en cola dio 403 mientras esperaba
+                    raise Bloqueado()
                 await _pagina()
                 r = await _context.request.get(url, timeout=30000)
                 if r.status >= 400 and r.status != 403:
                     raise ConnectionError(f"respuesta {r.status}")
-                m = re.search(r'<object[^>]*\sdata="([^"]+)"', await r.text())
+                html = await r.text()
+                if r.status == 403 and not re.search(r"captcha|código de seguridad|comprobación de seguridad|no soy un robot", html.lower()):
+                    _bloqueado_hasta = time.time() + PAUSA_BLOQUEO_S
+                    raise Bloqueado()
+                m = re.search(r'<object[^>]*\sdata="([^"]+)"', html)
                 if not m:
                     return None
                 src = m[1].replace("&amp;", "&")
@@ -214,6 +340,11 @@ async def documento(url: str) -> str | None:
                     raise ConnectionError(f"respuesta {r.status}")
                 body = await r.body()
             return await asyncio.to_thread(_texto_pdf, body) if body[:4] == b"%PDF" else None
+        except Bloqueado:
+            _bloqueado_hasta = time.time() + PAUSA_BLOQUEO_S
+            raise
+        except (Limite, Desactivado):
+            raise
         except Exception as e:
             detalle = f"{type(e).__name__}: {str(e)[:120]}"
             await _renovar()
